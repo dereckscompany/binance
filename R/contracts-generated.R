@@ -4147,7 +4147,24 @@ assert_return_BinanceWsBase__subscriptions <- function(value) {
   return(value)
 }
 
-assert_args_binance_backfill_klines <- function(timeframes, from, to, file, base_url, sleep, verbose, timeout, max_tries) {
+assert_args_binance_read_klines_resume <- function(file) {
+  assert_scalar_character(file)
+  return(invisible(NULL))
+}
+
+assert_return_binance_read_klines_resume <- function(value) {
+  assert_data_table(value)
+  assert_has_columns(value, c("symbol", "timeframe", "last_dt"))
+  assert_character(value[["symbol"]])
+  assert_no_missing_values(value[["symbol"]])
+  assert_character(value[["timeframe"]])
+  assert_no_missing_values(value[["timeframe"]])
+  assert_datetime(value[["last_dt"]])
+  assert_no_missing_values(value[["last_dt"]])
+  return(value)
+}
+
+assert_args_binance_backfill_klines <- function(timeframes, from, to, file, base_url, sleep, verbose, timeout, max_tries, resume) {
   assert_character(timeframes)
   assert_no_missing_values(timeframes)
   assert_any_of(
@@ -4186,6 +4203,16 @@ assert_args_binance_backfill_klines <- function(timeframes, from, to, file, base
   )
   assert_scalar_count(max_tries)
   assert_between(max_tries, lower = 1)
+  if (!is.null(resume)) {
+    assert_data_table(resume)
+    assert_has_columns(resume, c("symbol", "timeframe", "last_dt"))
+    assert_character(resume[["symbol"]])
+    assert_no_missing_values(resume[["symbol"]])
+    assert_character(resume[["timeframe"]])
+    assert_no_missing_values(resume[["timeframe"]])
+    assert_datetime(resume[["last_dt"]])
+    assert_no_missing_values(resume[["last_dt"]])
+  }
   return(invisible(NULL))
 }
 

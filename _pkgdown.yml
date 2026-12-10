@@ -67,6 +67,7 @@ reference:
     desc: Bulk data download and included datasets
     contents:
       - binance_backfill_klines
+      - binance_read_klines_resume
       - binance_btc_usdt_4h_ohlcv
 
   - title: Utilities

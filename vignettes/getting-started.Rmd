@@ -512,6 +512,15 @@ binance_backfill_klines(
 # saved candle.
 ```
 
+That resume reads the whole CSV to find the last candle per series, which is
+slow for a large file visited often. If you keep your own record of those
+candles, pass it as `resume` (a data.table of `symbol`, `timeframe` and
+`last_dt`) and the file is not read at all. When the file *is* read
+(`binance_read_klines_resume()`), a file that cannot be trusted — empty, with a
+last line cut short, or with malformed or glued lines — raises a
+`binance_resume_error` naming the file and the cause, rather than being treated
+as having no history and fetched again as duplicates.
+
 ---
 
 ## Next Steps
