@@ -49,3 +49,27 @@ test_that("validate_order_params rejects a LIMIT order without price with binanc
   expect_s3_class(err, "binance_error")
   expect_identical(conditionMessage(err), "Parameter 'price' is required for LIMIT orders.")
 })
+
+# ---- Resume errors: the CSV a backfill resumes from cannot be trusted ----
+
+test_that("abort_binance_resume_error layers binance_resume_error then binance_error and carries file and reason", {
+  err <- tryCatch(
+    binance:::abort_binance_resume_error("boom", file = "x.csv", reason = "torn_final_line"),
+    error = function(e) e
+  )
+  expect_identical(
+    class(err),
+    c("binance_resume_error", "binance_error", "rlang_error", "error", "condition")
+  )
+  expect_identical(conditionMessage(err), "boom")
+  expect_identical(err[["file"]], "x.csv")
+  expect_identical(err[["reason"]], "torn_final_line")
+})
+
+test_that("a resume error is a domain failure, not a transport (connectcore_error) failure", {
+  err <- tryCatch(
+    binance:::abort_binance_resume_error("x", file = "x.csv", reason = "empty_file"),
+    error = function(e) e
+  )
+  expect_false(inherits(err, "connectcore_error"))
+})

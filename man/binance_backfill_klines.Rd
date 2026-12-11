@@ -14,7 +14,8 @@ binance_backfill_klines(
   sleep = 0.3,
   verbose = TRUE,
   timeout = 30,
-  max_tries = 5L
+  max_tries = 5L,
+  resume = NULL
 )
 }
 \arguments{
@@ -52,6 +53,17 @@ response should not abort the combo; this bounds each attempt before
 this many times with backoff on a transient failure (timeout, dropped
 connection, 5xx, 429). Without it, one timeout mid-history truncates the
 file. Backfill is an idempotent GET, so retrying is always safe. Default \code{5}.}
+
+\item{resume}{(data.table | NULL) the last stored candle per symbol and
+timeframe, supplied by a caller that keeps its own record of it; when given,
+\code{file} is not read to find the resume point. \code{NULL} (default) reads \code{file}
+with \code{\link[=binance_read_klines_resume]{binance_read_klines_resume()}}, exactly as before. A combination absent
+from the table is fetched from \code{from}. Columns:
+\itemize{
+\item symbol (character) trading pair symbol.
+\item timeframe (character) candle timeframe.
+\item last_dt (POSIXct) open time of the last stored candle.
+}}
 }
 \value{
 (scalar<character>) the file path (invisibly).
@@ -69,6 +81,15 @@ from a partially completed backfill by reading the existing file and skipping
 symbol-timeframe combinations that are already up to date.
 }
 \details{
+Reading the existing file to find the resume point scans every byte of it,
+which is costly for a large file visited often. A caller that already knows
+the last stored candle per symbol and timeframe can pass it as \code{resume} and the
+file is not read at all. Without \code{resume} the file is read with
+\code{\link[=binance_read_klines_resume]{binance_read_klines_resume()}}, which raises a \code{binance_resume_error} for a
+file it cannot trust (empty, cut short, malformed or glued lines) instead of
+silently treating it as having no history, which used to re-fetch and append a
+whole year as duplicates.
+
 Only \strong{closed} candles are persisted: the candle still forming at the live
 edge (one whose \code{close_time} is in the future) is dropped before writing, so
 a half-built candle is never stored. Because resume advances past the last

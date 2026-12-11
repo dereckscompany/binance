@@ -111,3 +111,43 @@ abort_binance_validation_error <- function(message, ..., call = rlang::caller_en
     call = call
   ))
 }
+
+#' Raise a typed Binance backfill-resume error
+#'
+#' Signals a condition classed `c("binance_resume_error", "binance_error")` (on
+#' top of rlang's error classes) when the CSV a backfill resumes from cannot be
+#' trusted: it cannot be read, it is empty, its last line was cut short, a
+#' line is malformed or glued to its neighbour, or a datetime does not parse.
+#' It is a DOMAIN failure (the data on disk is wrong), not a transport failure,
+#' so it sits under `binance_error` and never under `connectcore_error`. The
+#' `reason` field names the cause in one lowercase token so a caller branches
+#' on `e[["reason"]]` instead of grepping the message, and `file` names the
+#' offending path.
+#'
+#' @param message (scalar<character>) the condition message, passed through
+#'   verbatim to [rlang::abort()].
+#' @param file (scalar<character>) the CSV path that failed the check; stored on
+#'   the `file` field.
+#' @param reason (scalar<character>) one lowercase token naming the cause (for
+#'   example `"empty_file"`, `"torn_final_line"`, `"unreadable"`,
+#'   `"datetime_unparsed"`); stored on the `reason` field.
+#' @param ... further structured fields stored on the condition, read with
+#'   `e[["field"]]`. Forwarded to [rlang::abort()].
+#' @param call (environment) the environment blamed in the traceback; defaults to
+#'   the caller via [rlang::caller_env()].
+#' @return (class<binance_error>) never returns normally; signals the classed
+#'   condition described above.
+#' @importFrom rlang abort caller_env
+#' @keywords internal
+#' @noassert
+#' @noRd
+abort_binance_resume_error <- function(message, file, reason, ..., call = rlang::caller_env()) {
+  return(rlang::abort(
+    message = message,
+    class = c("binance_resume_error", "binance_error"),
+    file = file,
+    reason = reason,
+    ...,
+    call = call
+  ))
+}

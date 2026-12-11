@@ -1,6 +1,161 @@
 # File: R/backfill.R
 # Batch backfill of kline (OHLCV) data across multiple symbols and timeframes,
-# with CSV-based resume support.
+# with CSV-based resume support. The resume point (the last stored candle per
+# symbol and timeframe) is either read from the CSV by binance_read_klines_resume()
+# or supplied by the caller through the `resume` argument, which skips that read.
+
+#' Read the Resume Point of a Kline CSV
+#'
+#' Reads a kline CSV written by [binance_backfill_klines()] and returns, for
+#' every `(symbol, timeframe)` pair in it, the open time of the last stored
+#' candle: the point a backfill resumes from. This is the read
+#' [binance_backfill_klines()] performs when it is not handed a `resume` table,
+#' exposed so a caller that keeps its own record of the resume point can fall
+#' back to the authoritative answer and compare the two.
+#'
+#' The read is strict. A file that is empty, whose last line was cut short (it
+#' does not end with a newline), that `data.table::fread()` cannot read in full
+#' (a malformed line, or two lines glued together by an append onto a cut-short
+#' one), or whose datetimes do not parse raises a `binance_resume_error` instead
+#' of returning a short answer. A short answer would make a backfill believe
+#' history was missing and fetch and append it again as duplicates.
+#'
+#' @param file (scalar<character>) path to a CSV written by
+#'   [binance_backfill_klines()].
+#'
+#' @return (data.table) one row per `(symbol, timeframe)` pair found in the file,
+#'   zero rows when the file holds a header only, with columns:
+#'   - symbol (character) trading pair symbol.
+#'   - timeframe (character) candle timeframe.
+#'   - last_dt (POSIXct) open time, in UTC, of the last stored candle.
+#'
+#' @importFrom lubridate as_datetime
+#' @export
+#'
+#' @examples
+#' \dontrun{
+#' binance_read_klines_resume("my_klines.csv")
+#' }
+binance_read_klines_resume <- function(file) {
+  assert_args_binance_read_klines_resume(file)
+  if (!file.exists(file)) {
+    return(abort_binance_resume_error(
+      sprintf("Kline CSV '%s' does not exist.", file),
+      file = file,
+      reason = "missing_file"
+    ))
+  }
+  size <- file.size(file)
+  if (size == 0) {
+    return(abort_binance_resume_error(
+      sprintf("Kline CSV '%s' is empty (zero bytes): not even a header line was written.", file),
+      file = file,
+      reason = "empty_file"
+    ))
+  }
+  if (!klines_file_ends_with_newline(file, size)) {
+    return(abort_binance_resume_error(
+      sprintf(
+        paste0(
+          "Kline CSV '%s' does not end with a newline: its last line was cut short. ",
+          "Appending to it would glue the next row onto the fragment."
+        ),
+        file
+      ),
+      file = file,
+      reason = "torn_final_line"
+    ))
+  }
+
+  # Both an error and a warning are refused: data.table::fread() reports a glued
+  # or malformed line only as a warning ("Stopped early on line ...") and then
+  # returns every row before it, which is a short answer that looks complete.
+  #
+  # A warning is RECORDED and MUFFLED, then raised once fread() has returned. It
+  # must not be turned into an error from inside the handler: that unwinds out of
+  # fread()'s C code before it has released its memory-mapped file, and every later
+  # fread() in the same R session then reads the wrong bytes. A sweep that
+  # quarantines one bad file and carries on would feed garbage to the next symbol.
+  fread_warnings <- character(0)
+  existing <- tryCatch(
+    withCallingHandlers(
+      data.table::fread(file, select = c("symbol", "timeframe", "datetime")),
+      warning = function(w) {
+        fread_warnings <<- c(fread_warnings, conditionMessage(w))
+        invokeRestart("muffleWarning")
+      }
+    ),
+    error = function(e) {
+      return(abort_binance_resume_error(
+        sprintf("Kline CSV '%s' could not be read: %s", file, conditionMessage(e)),
+        file = file,
+        reason = "unreadable"
+      ))
+    }
+  )
+  if (length(fread_warnings) > 0L) {
+    return(abort_binance_resume_error(
+      sprintf("Kline CSV '%s' could not be read in full: %s", file, paste(fread_warnings, collapse = " | ")),
+      file = file,
+      reason = "unreadable"
+    ))
+  }
+
+  resume <- empty_dt_klines_resume()
+  if (nrow(existing) > 0L) {
+    if (!is.character(existing$symbol) || !is.character(existing$timeframe)) {
+      return(abort_binance_resume_error(
+        sprintf("Kline CSV '%s' has a symbol or timeframe column that is not text.", file),
+        file = file,
+        reason = "schema_drift"
+      ))
+    }
+    if (anyNA(existing$symbol) || anyNA(existing$timeframe) || !inherits(existing$datetime, "POSIXct")) {
+      return(abort_binance_resume_error(
+        sprintf("Kline CSV '%s' has a blank symbol or timeframe, or a datetime that does not parse.", file),
+        file = file,
+        reason = "datetime_unparsed"
+      ))
+    }
+    if (anyNA(existing$datetime)) {
+      return(abort_binance_resume_error(
+        sprintf("Kline CSV '%s' has a blank datetime.", file),
+        file = file,
+        reason = "datetime_unparsed"
+      ))
+    }
+    existing[, datetime := lubridate::as_datetime(datetime, tz = "UTC")]
+    resume <- existing[, .(last_dt = max(datetime)), by = .(symbol, timeframe)]
+  }
+  return(assert_return_binance_read_klines_resume(resume[]))
+}
+
+# Does the file end with a newline byte? Reads one byte, however large the file.
+#' @param file (scalar<character>) path to a non-empty file.
+#' @param size (scalar<numeric in [1, Inf[>) the file's size in bytes.
+#' @return (scalar<logical>) `TRUE` when the last byte is a line feed.
+#' @keywords internal
+#' @noassert
+#' @noRd
+klines_file_ends_with_newline <- function(file, size) {
+  con <- base::file(file, open = "rb")
+  on.exit(close(con), add = TRUE)
+  seek(con, where = size - 1, origin = "start", rw = "read")
+  return(identical(readBin(con, what = "raw", n = 1L), as.raw(10L)))
+}
+
+# The typed zero-row resume table: the shape binance_read_klines_resume() returns
+# for a file that holds a header only.
+#' @keywords internal
+#' @noRd
+#' @noassert
+empty_dt_klines_resume <- function() {
+  return(data.table::data.table(
+    symbol = character(0),
+    timeframe = character(0),
+    last_dt = lubridate::as_datetime(numeric(0), tz = "UTC")
+  ))
+}
 
 #' Backfill Binance Kline Data to CSV
 #'
@@ -8,6 +163,15 @@
 #' timeframes, writing results incrementally to a CSV file. Supports resuming
 #' from a partially completed backfill by reading the existing file and skipping
 #' symbol-timeframe combinations that are already up to date.
+#'
+#' Reading the existing file to find the resume point scans every byte of it,
+#' which is costly for a large file visited often. A caller that already knows
+#' the last stored candle per symbol and timeframe can pass it as `resume` and the
+#' file is not read at all. Without `resume` the file is read with
+#' [binance_read_klines_resume()], which raises a `binance_resume_error` for a
+#' file it cannot trust (empty, cut short, malformed or glued lines) instead of
+#' silently treating it as having no history, which used to re-fetch and append a
+#' whole year as duplicates.
 #'
 #' Only **closed** candles are persisted: the candle still forming at the live
 #' edge (one whose `close_time` is in the future) is dropped before writing, so
@@ -41,6 +205,14 @@
 #'   this many times with backoff on a transient failure (timeout, dropped
 #'   connection, 5xx, 429). Without it, one timeout mid-history truncates the
 #'   file. Backfill is an idempotent GET, so retrying is always safe. Default `5`.
+#' @param resume (data.table | NULL) the last stored candle per symbol and
+#'   timeframe, supplied by a caller that keeps its own record of it; when given,
+#'   `file` is not read to find the resume point. `NULL` (default) reads `file`
+#'   with [binance_read_klines_resume()], exactly as before. A combination absent
+#'   from the table is fetched from `from`. Columns:
+#'   - symbol (character) trading pair symbol.
+#'   - timeframe (character) candle timeframe.
+#'   - last_dt (POSIXct) open time of the last stored candle.
 #' @noassert symbols
 #'
 #' @return (scalar<character>) the file path (invisibly).
@@ -75,7 +247,8 @@ binance_backfill_klines <- function(
   sleep = 0.3,
   verbose = TRUE,
   timeout = 30,
-  max_tries = 5L
+  max_tries = 5L,
+  resume = NULL
 ) {
   # --- Input validation ---
   assert_args_binance_backfill_klines(
@@ -87,10 +260,16 @@ binance_backfill_klines <- function(
     sleep,
     verbose,
     timeout,
-    max_tries
+    max_tries,
+    resume
   )
   if (is.null(symbols) || length(symbols) == 0L) {
     abort_binance_validation_error("`symbols` must be a non-empty character vector of trading pairs.")
+  }
+  # The contract above checks the table's columns and types; two rows for one pair
+  # would make the match below pick one of them arbitrarily, so refuse that here.
+  if (!is.null(resume) && anyDuplicated(resume, by = c("symbol", "timeframe")) > 0L) {
+    abort_binance_validation_error("`resume` must hold at most one row per `(symbol, timeframe)` pair.")
   }
 
   # Clamp from / to
@@ -111,17 +290,12 @@ binance_backfill_klines <- function(
     to <- lubridate::as_datetime(to, tz = "UTC")
   }
 
-  # --- Resume support: read existing file ---
-  resume <- NULL
-  if (file.exists(file)) {
-    existing <- tryCatch(
-      data.table::fread(file, select = c("symbol", "timeframe", "datetime")),
-      error = function(e) NULL
-    )
-    if (!is.null(existing) && nrow(existing) > 0L) {
-      existing[, datetime := lubridate::as_datetime(datetime, tz = "UTC")]
-      resume <- existing[, .(last_dt = max(datetime)), by = .(symbol, timeframe)]
-    }
+  # --- Resume support: the supplied table, else read the existing file ---
+  # A read that cannot be trusted raises a binance_resume_error out of this call
+  # (before any request is sent or any byte appended); it is never swallowed into
+  # "no resume", which would re-fetch the whole window and append it as duplicates.
+  if (is.null(resume) && file.exists(file)) {
+    resume <- binance_read_klines_resume(file)
   }
 
   # --- Sync request function closure ---
